@@ -107,7 +107,8 @@ CREATE TABLE equipo (
     numero_inventario VARCHAR(40) NOT NULL,
     descripcion VARCHAR(200) NOT NULL,
     marca_modelo VARCHAR(100) NOT NULL,
-    condicion VARCHAR(25) NOT NULL DEFAULT 'Disponible',
+    estado_disponibilidad VARCHAR(25) NOT NULL DEFAULT 'Disponible',
+    condicion_fisica VARCHAR(30) NOT NULL DEFAULT 'Buena',
     activo BOOLEAN NOT NULL DEFAULT TRUE,
     id_categoria INT NOT NULL,
 
@@ -117,10 +118,16 @@ CREATE TABLE equipo (
     CONSTRAINT uq_equipo_inventario
         UNIQUE (numero_inventario),
 
-    CONSTRAINT chk_equipo_condicion
+    CONSTRAINT chk_equipo_estado_disponibilidad
         CHECK (
-            condicion IN
+            estado_disponibilidad IN
             ('Disponible', 'Prestado', 'Mantenimiento', 'Baja')
+        ),
+
+    CONSTRAINT chk_equipo_condicion_fisica
+        CHECK (
+            condicion_fisica IN
+            ('Buena', 'Con detalles', 'Con falla')
         ),
 
     CONSTRAINT fk_equipo_categoria
@@ -142,7 +149,7 @@ CREATE TABLE prestamo (
     fecha_devolucion_real DATETIME NULL,
     observaciones_entrega VARCHAR(255),
     observaciones_devolucion VARCHAR(255),
-    devuelto_en_buen_estado BOOLEAN NULL,
+    condicion_devolucion VARCHAR(30) NULL,
     id_equipo INT NOT NULL,
     id_solicitante INT NOT NULL,
     id_usuario_entrega INT NOT NULL,
@@ -151,8 +158,21 @@ CREATE TABLE prestamo (
     CONSTRAINT pk_prestamo
         PRIMARY KEY (id_prestamo),
 
-    CONSTRAINT chk_prestamo_fechas
+    CONSTRAINT chk_prestamo_fechas_previstas
         CHECK (fecha_prevista_devolucion >= fecha_prestamo),
+
+    CONSTRAINT chk_prestamo_fecha_devolucion_real
+        CHECK (
+            fecha_devolucion_real IS NULL
+            OR fecha_devolucion_real >= fecha_prestamo
+        ),
+
+    CONSTRAINT chk_prestamo_condicion_devolucion
+        CHECK (
+            condicion_devolucion IS NULL
+            OR condicion_devolucion IN
+            ('Buena', 'Con detalles', 'Con falla')
+        ),
 
     CONSTRAINT fk_prestamo_equipo
         FOREIGN KEY (id_equipo)
@@ -178,3 +198,47 @@ CREATE TABLE prestamo (
         ON UPDATE CASCADE
         ON DELETE RESTRICT
 ) ENGINE=InnoDB;
+
+
+-- ============================================================
+-- TRIGGERS: control de préstamos simultáneos y devoluciones
+-- ============================================================
+
+DELIMITER //
+
+CREATE TRIGGER trg_prestamo_evitar_duplicado_activo
+BEFORE INSERT ON prestamo
+FOR EACH ROW
+BEGIN
+    DECLARE v_prestamos_activos INT DEFAULT 0;
+
+    SELECT COUNT(*)
+    INTO v_prestamos_activos
+    FROM prestamo
+    WHERE id_equipo = NEW.id_equipo
+      AND fecha_devolucion_real IS NULL;
+
+    IF v_prestamos_activos > 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'El equipo ya cuenta con un préstamo activo sin devolver.';
+    END IF;
+END //
+
+CREATE TRIGGER trg_prestamo_validar_devolucion
+BEFORE UPDATE ON prestamo
+FOR EACH ROW
+BEGIN
+    IF NEW.fecha_devolucion_real IS NOT NULL THEN
+        IF NEW.fecha_devolucion_real < NEW.fecha_prestamo THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'La fecha real de devolución no puede ser anterior a la fecha del préstamo.';
+        END IF;
+
+        IF NEW.id_usuario_recibe IS NULL OR NEW.condicion_devolucion IS NULL THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'Al registrar una devolución debe indicarse quién recibe el equipo y su condición de regreso.';
+        END IF;
+    END IF;
+END //
+
+DELIMITER ;
